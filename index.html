@@ -24,6 +24,26 @@
       font-size: 16px;
       cursor: pointer;
     }
+    .progress {
+      margin-top: 12px;
+      height: 10px;
+      background: #e6e6e6;
+      border-radius: 999px;
+      overflow: hidden;
+      display: none;
+    }
+    .progress > div {
+      height: 100%;
+      width: 0%;
+      background: #111;
+      transition: width 200ms linear;
+    }
+    .progressText {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #444;
+      display: none;
+    }
     .status {
       margin-top: 12px;
       font-size: 14px;
@@ -36,7 +56,12 @@
     <h2>Procesar PDF</h2>
 
     <input type="file" id="fileInput" accept="application/pdf" />
-    <button onclick="subir()">Procesar</button>
+    <button id="btnProcesar" onclick="subir()">Procesar</button>
+
+    <div class="progress" id="progressBar">
+      <div id="progressFill"></div>
+    </div>
+    <div class="progressText" id="progressText"></div>
 
     <div class="status" id="status"></div>
   </div>
@@ -44,16 +69,43 @@
   <script>
     const BACKEND_URL = "https://logisticaocr-production.up.railway.app";
 
+    function setProgress(pct, text) {
+      const bar = document.getElementById("progressBar");
+      const fill = document.getElementById("progressFill");
+      const progressText = document.getElementById("progressText");
+
+      bar.style.display = "block";
+      progressText.style.display = "block";
+
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      fill.style.width = `${clamped}%`;
+      progressText.textContent = text || `${clamped}%`;
+    }
+
+    function resetProgress() {
+      const bar = document.getElementById("progressBar");
+      const fill = document.getElementById("progressFill");
+      const progressText = document.getElementById("progressText");
+
+      fill.style.width = "0%";
+      bar.style.display = "none";
+      progressText.style.display = "none";
+      progressText.textContent = "";
+    }
+
     async function subir() {
       const fileInput = document.getElementById("fileInput");
       const status = document.getElementById("status");
+      const btn = document.getElementById("btnProcesar");
 
       if (!fileInput.files.length) {
         status.textContent = "Selecciona un PDF";
         return;
       }
 
-      status.textContent = "Procesando PDF...";
+      status.textContent = "Subiendo PDF...";
+      resetProgress();
+      btn.disabled = true;
 
       const formData = new FormData();
       formData.append("file", fileInput.files[0]);
@@ -70,14 +122,57 @@
 
         const data = await res.json();
 
-        status.innerHTML = `
-          Listo.<br>
-          <a href="${BACKEND_URL}/descargar/${data.job_id}">
-            Descargar Excel
-          </a>
-        `;
+        status.textContent = "Procesando...";
+        setProgress(0, "0% (iniciando)");
+
+        const jobId = data.job_id;
+        const progressUrl = `${BACKEND_URL}/progreso/${jobId}`;
+
+        const start = Date.now();
+        const timeoutMs = 15 * 60 * 1000;
+
+        while (true) {
+          if (Date.now() - start > timeoutMs) {
+            throw new Error("Timeout esperando el OCR");
+          }
+
+          const pr = await fetch(progressUrl);
+          if (!pr.ok) {
+            throw new Error("No se pudo leer el progreso");
+          }
+          const job = await pr.json();
+
+          const pct = job.progress ?? 0;
+          const current = job.current_page ?? 0;
+          const total = job.total_pages ?? 0;
+          const state = job.status;
+
+          if (state === "done") {
+            setProgress(100, "100% (listo)");
+            status.innerHTML = `
+              Listo.<br>
+              <a href="${BACKEND_URL}/descargar/${jobId}">
+                Descargar Excel
+              </a>
+            `;
+            break;
+          }
+
+          if (state === "error") {
+            const msg = job.error ? `: ${job.error}` : "";
+            throw new Error(`Error en OCR${msg}`);
+          }
+
+          const pageText = total ? ` (página ${current}/${total})` : "";
+          setProgress(pct, `${pct}%${pageText}`);
+
+          await new Promise(r => setTimeout(r, 700));
+        }
       } catch (e) {
         status.textContent = "Error procesando el archivo";
+      }
+      finally {
+        btn.disabled = false;
       }
     }
   </script>
